@@ -7,6 +7,7 @@ VERBOSE=0
 VPNC_SCRIPT_PATH="/lib/netifd/vpnc-script"
 VPN_IF_NAME=""
 VHOST_NET=0
+PKG_MANAGER=""
 
 #===============================================================================
 # Color Setup (TTY-aware)
@@ -60,7 +61,7 @@ log_debug3() {
 #===============================================================================
 
 cleanup() {
-    rc=$?
+    local rc=$?
 
     # Disable the traps immediately to prevent recursion
     trap - EXIT INT TERM
@@ -75,11 +76,23 @@ cleanup() {
 }
 
 # Run cleanup on exit and common termination signals
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 #===============================================================================
 # Helper Functions
 #===============================================================================
+
+set_var() {
+    local _sv_destvar="$1"
+
+    [ "$#" -eq 2 ] || return 2
+
+    validate_destvar "$_sv_destvar" || return 1
+
+    eval "$_sv_destvar=\$2"
+}
 
 # Prompts user with a yes/no question and returns 0 for yes, 1 for no
 # Parameters:
@@ -92,9 +105,9 @@ trap cleanup EXIT INT TERM
 #     echo "User answered no"
 #   fi
 prompt_yes_no() {
-    prompt="${1}"
-    default="${2}"
-    answer=""
+    local prompt="${1}"
+    local default="${2}"
+    local answer=""
 
     printf '%s%s%s\n' "${COLOR_GREEN}" "${prompt}" "${COLOR_RESET}"
 
@@ -184,20 +197,18 @@ prompt_yes_no() {
 #     [ABC] Variant ABC
 #   > 
 prompt_select() {
-    destvar="${1}"
-    prompt="${2}"
-    default="${3}"
+    local destvar="${1}"
+    local prompt="${2}"
+    local default="${3}"
     shift 3
 
-    validate_destvar "${destvar}"
-
     # Newline character for string splitting
-    nl='
+    local nl='
 '
 
     # Build variants list and print menu
     # Each entry stored as "input:mapped" separated by newlines
-    variants=""
+    local variants=""
 
     log_debug3 "destvar: ${destvar}"
     log_debug3 "prompt:  ${prompt}"
@@ -206,19 +217,19 @@ prompt_select() {
     printf '%s%s%s\n' "${COLOR_GREEN}" "${prompt}" "${COLOR_RESET}"
 
     while [ $# -ge 2 ]; do
-        varspec="$1"
-        vardesc="$2"
+        local varspec="$1"
+        local vardesc="$2"
         shift 2
 
         # Parse variant:mapped format
         case "${varspec}" in
             *:*)
-                varinput="${varspec%%:*}"
-                varmapped="${varspec#*:}"
+                local varinput="${varspec%%:*}"
+                local varmapped="${varspec#*:}"
                 ;;
             *)
-                varinput="${varspec}"
-                varmapped="${varspec}"
+                local varinput="${varspec}"
+                local varmapped="${varspec}"
                 ;;
         esac
 
@@ -235,7 +246,7 @@ prompt_select() {
         printf '  %s) %s\n' "${varinput}" "${vardesc}"
     done
 
-    ans=""
+    local ans=""
 
     while :; do
         if [ -n "${default}" ]; then
@@ -257,19 +268,19 @@ prompt_select() {
         fi
 
         # Validate and find mapped value
-        mapped=""
-        found=0
-        remaining="${variants}"
+        local mapped=""
+        local found=0
+        local remaining="${variants}"
 
         while [ -n "${remaining}" ]; do
             # Extract line and update remaining
             case "${remaining}" in
                 *"${nl}"*)
-                    line="${remaining%%${nl}*}"
+                    local line="${remaining%%${nl}*}"
                     remaining="${remaining#*${nl}}"
                     ;;
                 *)
-                    line="${remaining}"
+                    local line="${remaining}"
                     remaining=""
                     ;;
             esac
@@ -277,8 +288,8 @@ prompt_select() {
             [ -z "${line}" ] && continue
 
             # Parse input:mapped
-            entryinput="${line%%:*}"
-            entrymapped="${line#*:}"
+            local entryinput="${line%%:*}"
+            local entrymapped="${line#*:}"
 
             if [ "${ans}" = "${entryinput}" ]; then
                 mapped="${entrymapped}"
@@ -289,7 +300,7 @@ prompt_select() {
 
         if [ "${found}" = "1" ]; then
             log_debug3 "input: ${mapped}"
-            eval "${destvar}=\${mapped}"
+            set_var "${destvar}" "${mapped}" || return 1
             return 0
         fi
 
@@ -319,10 +330,10 @@ prompt_select() {
 #   Enter secret
 #   > [changeme] 
 prompt_hidden_input() {
-    destvar="${1}"
-    prompt="${2}"
-    default="${3:-}"
-    inputval=""
+    local destvar="${1}"
+    local prompt="${2}"
+    local default="${3:-}"
+    local inputval=""
 
     validate_destvar "${destvar}"
     
@@ -370,7 +381,7 @@ prompt_hidden_input() {
     log_debug3 "input: ${inputval}"
 
     # Set the destination variable
-    eval "${destvar}=\${inputval}"
+    set_var "${destvar}" "${inputval}"
 }
 
 # Prompt user for input with optional validation
@@ -388,7 +399,7 @@ prompt_hidden_input() {
 # Validation types:
 #   any     - Accept any input (default)
 #   number  - Positive integer only (0, 1, 42, ...)
-#   string  - Non-empty string, $5 = max length (optional)
+#   string  - Non-empty string, $5..=$6 length (optional)
 #   enum    - Enumeration, $5..$N variants 
 #   ipv4    - Valid IPv4 address (0-255 per octet)
 #   port    - Valid port number (1-65535)
@@ -404,28 +415,28 @@ prompt_hidden_input() {
 #   prompt_input PERCENT  "Percent:"     "50"          "range"  "0"   "100")
 #   prompt_input TEMP     "Temperature:" "20"          "range"  "-40" "50")
 prompt_input() {
-    destvar="${1}"
-    prompt="${2}"
+    local destvar="${1}"
+    local prompt="${2}"
     shift 2
     
-    default=""
+    local default=""
     if [ $# -gt 0 ]; then 
         default="${1}"
         shift
     fi
 
-    vtype="any"
+    local vtype="any"
     if [ $# -gt 0 ]; then 
         vtype="${1}"
         shift
     fi
     
-    vargs="$*"
+    local vargs="$*"
 
     validate_destvar "${destvar}"
 
-    ans=""
-    err=""
+    local ans=""
+    local err=""
 
     log_debug3 "destvar: ${destvar}"
     log_debug3 "prompt:  ${prompt}"
@@ -454,7 +465,7 @@ prompt_input() {
         fi
         
         # Validate
-        err=""
+        local err=""
         case "${vtype}" in
             any)
                 ;;
@@ -490,20 +501,22 @@ prompt_input() {
         log_debug3 "input: ${ans}"
 
         # Set the destination variable and exit loop
-        eval "${destvar}=\${ans}"
+        set_var "${destvar}" "${ans}" || return 1
         break
     done
 }
 
 # Validate variable name to prevent command injection
 validate_destvar() {
-    destvar="${1}"
+    local destvar="${1}"
     case "${destvar}" in
         ''|*[!a-zA-Z0-9_]*|[0-9]*)
             log_error "Invalid variable name: ${destvar}"
-            exit 1
+            return 1
             ;;
     esac
+
+    return 0
 }
 
 validate_number() {
@@ -528,11 +541,11 @@ validate_string() {
         return 2
     }
 
-    val="${1}"
-    minlen="${2:-}"
-    maxlen="${3:-}"
+    local val="${1}"
+    local minlen="${2:-}"
+    local maxlen="${3:-}"
 
-    len="${#val}"
+    local len="${#val}"
 
     # Validate min length
     if [ -n "${minlen}" ]; then
@@ -559,7 +572,7 @@ validate_enum() {
         return 2
     }
 
-    val="${1}"
+    local val="${1}"
     shift
 
     for opt do
@@ -580,7 +593,7 @@ validate_ipv4() {
         .*|*.|*..*) return 1 ;;
     esac
     
-    oifs="${IFS}"
+    local oifs="${IFS}"
     IFS='.'
     set -- ${1}
     IFS="${oifs}"
@@ -619,9 +632,9 @@ validate_range() {
         return 2
     }
     
-    val="${1}"
-    min="${2}"
-    max="${3}"
+    local val="${1}"
+    local min="${2}"
+    local max="${3}"
     
     case "${val#-}" in
         ''|*[!0-9]*) return 1 ;;
@@ -637,14 +650,14 @@ validate_range() {
 # Usage:
 #   result=$(prettify_list "$packages" inline)
 prettify_list() {
-    list="$1"
-    mode="${2:-}"
+    local list="$1"
+    local mode="${2:-}"
 
-    result=""
+    local result=""
 
     case "$mode" in
     numbered)
-        i=1
+        local i=1
         for item in $list; do
             result="${result}${i}. ${item}\n"
             i=$((i + 1))
@@ -652,7 +665,7 @@ prettify_list() {
         ;;
     inline)
         result="["
-        sep=""
+        local sep=""
         for item in $list; do
             result="${result}${sep}${item}"
             sep=", "
@@ -710,8 +723,68 @@ parse_args() {
     done
 }
 
+detect_pkg_manager() {
+    if command -v apk >/dev/null 2>&1; then
+        PKG_MANAGER="apk"
+    elif command -v opkg >/dev/null 2>&1; then
+        PKG_MANAGER="opkg"
+    else
+        log_error "Neither apk nor opkg found"
+        exit 1
+    fi
+
+    log_info "Package manager: ${PKG_MANAGER}"
+}
+
+pkg_update() {
+    case "${PKG_MANAGER}" in
+        opkg)
+            opkg update
+            ;;
+        apk)
+            apk update
+            ;;
+    esac
+}
+
+pkg_install() {
+    case "${PKG_MANAGER}" in
+        opkg)
+            opkg install "$@"
+            ;;
+        apk)
+            apk add "$@"
+            ;;
+    esac
+}
+
+pkg_remove() {
+    case "${PKG_MANAGER}" in
+        opkg)
+            opkg remove "$@"
+            ;;
+        apk)
+            apk del "$@"
+            ;;
+    esac
+}
+
+pkg_is_installed() {
+    local pkg="$1"
+
+    case "${PKG_MANAGER}" in
+        opkg)
+            opkg list-installed "${pkg}" |
+                awk -v p="${pkg}" '$1 == p { found=1 } END { exit !found }'
+            ;;
+        apk)
+            apk info -e "${pkg}" >/dev/null 2>&1
+            ;;
+    esac
+}
+
 check_dependencies() {
-    for cmd in opkg uci; do
+    for cmd in uci awk; do
         log_debug "Checking dependency: '${cmd}'"
         if ! command -v "${cmd}" >/dev/null 2>&1; then
             log_error "Missing dependency: '${cmd}'"
@@ -723,7 +796,7 @@ check_dependencies() {
 install_openconnect() {
     if ! prompt_yes_no 'Install OpenConnect VPN client package?' Y; then return; fi
 
-    pkgs=""
+    local pkgs=""
 
     oc_pkg=""
     prompt_select oc_pkg \
@@ -733,7 +806,7 @@ install_openconnect() {
 
     pkgs="${oc_pkg}"
 
-    if prompt_yes_no 'Install 'kmod-vhost-net' for enhancing networking performance?' Y; then
+    if prompt_yes_no "Install 'kmod-vhost-net' for enhancing networking performance?" Y; then
         pkgs="${pkgs} kmod-vhost-net"
         VHOST_NET=1
     fi
@@ -741,29 +814,28 @@ install_openconnect() {
     if ! prompt_yes_no 'Ready to install packages?' Y; then return; fi
 
     log_info "Refreshing packages list..."
-    opkg update
+    pkg_update
 
-    for pkg in ${pkgs}; do
-        log_info "Installing ${pkg}..."
-        opkg install "${pkg}"
-    done
+    log_info "Installing packages..."
+    # shellcheck disable=SC2086
+    pkg_install ${pkgs}
 
     log_info "OpenConnect packages installed!"
 }
 
 parse_url() {
     # 1. Map arguments to temporary variables
-    var_schema="$1"
-    var_host="$2"
-    var_port="$3"
-    var_key="$4"
-    input="$5"
+    local var_schema="$1"
+    local var_host="$2"
+    local var_port="$3"
+    local var_key="$4"
+    local input="$5"
 
     # 2. Initialize output values
-    val_schema=""
-    val_host=""
-    val_port=""
-    val_key=""
+    local val_schema=""
+    local val_host=""
+    local val_port=""
+    local val_key=""
 
     # 3. Extract Secret Key (Query string after ?)
     # We use *\?* to match literal '?'
@@ -805,27 +877,27 @@ parse_url() {
         esac
     fi
 
-    eval "${var_schema}='${val_schema}'"
-    eval "${var_host}='${val_host}'"
-    eval "${var_port}='${val_port}'"
-    eval "${var_key}='${val_key}'"
+    set_var "${var_schema}" "${val_schema}" || return 1
+    set_var "${var_host}" "${val_host}" || return 1
+    set_var "${var_port}" "${val_port}" || return 1
+    set_var "${var_key}" "${val_key}" || return 1
 }
 
 configure_interface() {
     if ! prompt_yes_no 'Configure VPN interface?' Y; then return; fi
 
-    vpn_if_name=""
-    vpn_if_metric=""
-    vpn_if_auto=""
-    vpn_if_peerdns=""
-    vpn_if_default_route=""
-    vpn_if_proto="openconnect"
-    vpn_proto=""
-    server_uri=""
-    server_port=""
-    server_hash=""
-    username=""
-    password=""
+    local vpn_if_name=""
+    local vpn_if_metric=""
+    local vpn_if_auto=""
+    local vpn_if_peerdns=""
+    local vpn_if_default_route=""
+    local vpn_if_proto="openconnect"
+    local vpn_proto=""
+    local server_uri=""
+    local server_port=""
+    local server_hash=""
+    local username=""
+    local password=""
 
     prompt_input vpn_if_name 'Interface name' oc0
     prompt_input vpn_if_metric 'Interface metric' 0 range 0 4294967295
@@ -839,7 +911,7 @@ configure_interface() {
         '4:pulse' 'Pulse Connect Secure'
     prompt_input server_uri 'Server host' '' string 1
 
-    server_uri_port=""
+    local server_uri_port=""
     parse_url server_uri_schema host server_uri_port server_uri_secret_key "${server_uri}"
 
     prompt_input server_port 'Server port' "${server_uri_port}" port
@@ -895,13 +967,13 @@ configure_interface() {
 configure_firewall() {
     if ! prompt_yes_no 'Configure firewall?' Y; then return; fi
 
-    fw_zone_name=""
-    fw_zone_network="${VPN_IF_NAME}"
-    fw_zone_masq="1"
-    fw_zone_mtu_fix="1"
-    fw_zone_input="REJECT"
-    fw_zone_output="ACCEPT"
-    fw_zone_forward="REJECT"
+    local fw_zone_name=""
+    local fw_zone_network="${VPN_IF_NAME}"
+    local fw_zone_masq="1"
+    local fw_zone_mtu_fix="1"
+    local fw_zone_input="REJECT"
+    local fw_zone_output="ACCEPT"
+    local fw_zone_forward="REJECT"
 
     prompt_input fw_zone_name 'Firewall zone name' oc string 1
     [ -z "${fw_zone_network}" ] && prompt_input fw_zone_network 'Firewall zone network' '' string 1
@@ -956,12 +1028,12 @@ install_hooks() {
 }
 
 install_tundev_mtu_hook() {
-    dir="/etc/openconnect/connect.d"
-    file="${dir}/10-tundev-mtu"
+    local dir="/etc/openconnect/connect.d"
+    local file="${dir}/10-tundev-mtu"
 
     log_debug "Installing '${file}'"
 
-    mkdir -p ${dir}
+    mkdir -p "${dir}"
     cat > "${file}" << 'EOF'
 #!/bin/sh
 #
@@ -980,17 +1052,19 @@ log "Successfully set mtu for $TUNDEV"
 
 return 0
 EOF
+
+    chmod 0755 "${file}"
     
     log_info "Hook '${file}' installed!"
 }
 
 install_vpngateway_route_bypass_hook() {
-    dir="/etc/openconnect/connect.d"
-    file="${dir}/10-vpngateway-route-bypass"
+    local dir="/etc/openconnect/connect.d"
+    local file="${dir}/10-vpngateway-route-bypass"
 
     log_debug "Installing '${file}'"
 
-    mkdir -p ${dir}
+    mkdir -p "${dir}"
     cat > "${file}" << 'EOF'
 #!/bin/sh
 #
@@ -1031,17 +1105,19 @@ echo "$VPNGATEWAY $WAN_GW $WAN_DEV" > "$STATE_FILE"
 
 return 0
 EOF
+
+    chmod 0755 "${file}"
     
     log_info "Hook '${file}' installed!"
 }
 
 install_vpngateway_route_revert_hook() {
-    dir="/etc/openconnect/post-disconnect.d"
-    file="${dir}/10-vpngateway-route-revert"
+    local dir="/etc/openconnect/post-disconnect.d"
+    local file="${dir}/10-vpngateway-route-revert"
 
     log_debug "Installing '${file}'"
 
-    mkdir -p ${dir}
+    mkdir -p "${dir}"
     cat > "${file}" << 'EOF'
 #!/bin/sh
 #
@@ -1078,16 +1154,19 @@ fi
 log "Warning: No state file and VPNGATEWAY not set"
 return 0
 EOF
+
+    chmod 0755 "${file}"
+
     log_info "Hook '${file}' installed!"
 }
 
 install_vpngateway_route_reload_hook() {
-    dir="/etc/openconnect/reconnect.d"
-    file="${dir}/10-vpngateway-route-reload"
+    local dir="/etc/openconnect/reconnect.d"
+    local file="${dir}/10-vpngateway-route-reload"
 
     log_debug "Installing '${file}'"
 
-    mkdir -p ${dir}
+    mkdir -p "${dir}"
     cat > "${file}" << 'EOF'
 #!/bin/sh
 #
@@ -1143,6 +1222,9 @@ echo "$VPNGATEWAY $WAN_GW $WAN_DEV" > "$STATE_FILE"
 
 return 0
 EOF
+
+    chmod 0755 "${file}"
+
     log_info "Hook '${file}' installed!"
 }
 
@@ -1151,6 +1233,7 @@ main() {
 
     [ "${VERBOSE}" -gt 0 ] && log_debug "Verbose level ${VERBOSE}"
 
+    detect_pkg_manager
     check_dependencies
 
     install_openconnect
