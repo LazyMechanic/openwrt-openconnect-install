@@ -1018,11 +1018,9 @@ install_hooks() {
     fi
 
     install_tundev_mtu_hook
-    if [ "${VHOST_NET}" -eq 0 ]; then
-        install_vpngateway_route_bypass_hook
-        install_vpngateway_route_revert_hook
-        install_vpngateway_route_reload_hook
-    fi
+    install_vpngateway_route_bypass_hook
+    install_vpngateway_route_revert_hook
+    install_vpngateway_route_reload_hook
     
     log_info "'vpnc-script' hooks installed!"
 }
